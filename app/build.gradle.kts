@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace = "com.example.icontacts"
+    namespace = "com.example.imessages"
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.example.icontacts"
+        applicationId = "com.example.imessages"
         minSdk = 26
         targetSdk = 34
         versionCode = 1

@@ -836,9 +836,6 @@ fun Bubble(m: Msg, mine: Boolean, tail: Boolean, view: (String) -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NewMessage(dismiss: () -> Unit, pick: (String) -> Unit) {
-
-@Composable
-fun NewMessage(dismiss: () -> Unit, pick: (String) -> Unit) {
     val context = LocalContext.current
     var to by remember { mutableStateOf("") }
     val results by produceState(emptyList<Pair<String, String>>(), to) {

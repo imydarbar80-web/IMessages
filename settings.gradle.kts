@@ -10,8 +10,10 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        maven { url = uri("https://jitpack.io") }
+
     }
 }
 
-rootProject.name = "iContacts"
+rootProject.name = "iMessages"
 include(":app")

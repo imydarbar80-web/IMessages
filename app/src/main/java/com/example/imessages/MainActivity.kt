@@ -7,6 +7,7 @@ import android.app.*
 import android.app.role.RoleManager
 import android.content.*
 import android.database.Cursor
+import android.os.Build
 import android.database.DatabaseUtils
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
@@ -86,7 +87,12 @@ data class Store(val messages: List<Msg> = emptyList(), val people: Map<Long, Li
 }
 
 fun Context.refresh() = sendBroadcast(Intent(REFRESH).setPackage(packageName))
-fun Context.isDefaultSms() = Telephony.Sms.getDefaultSmsPackage(this) == packageName
+fun Context.isDefaultSms(): Boolean =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        getSystemService(RoleManager::class.java)?.isRoleHeld(RoleManager.ROLE_SMS) == true
+    } else {
+        Telephony.Sms.getDefaultSmsPackage(this) == packageName
+    }
 fun Context.each(uri: Uri, cols: Array<String>?, where: String? = null, order: String? = null, row: (Cursor) -> Unit) {
     runCatching { contentResolver.query(uri, cols, where, null, order)?.use { while (it.moveToNext()) row(it) } }
 }

@@ -15,6 +15,8 @@ import android.os.*
 import android.provider.ContactsContract.CommonDataKinds.Phone
 import android.provider.ContactsContract.PhoneLookup
 import android.provider.Telephony
+import android.speech.RecognizerIntent
+import android.telecom.TelecomManager
 import android.telephony.PhoneNumberUtils
 import android.telephony.SmsManager
 import android.telephony.SmsMessage
@@ -25,6 +27,7 @@ import androidx.activity.compose.*
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.*
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.*
@@ -36,10 +39,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.*
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -63,6 +71,8 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlin.math.*
+
+// ---------- Data, SMS and MMS ----------
 
 const val REFRESH = "com.example.imessages.REFRESH"
 const val MIXED = "application/vnd.wap.multipart.mixed"
@@ -275,8 +285,7 @@ fun receiveMms(c: Context, ok: Boolean, file: File, location: String, notifiedFr
     if (duplicate) return
     val pdu = if (ok && file.exists()) PduParser(file.readBytes(), true).parse() as? RetrieveConf else null
     val from = pdu?.from?.string ?: notifiedFrom
-        val others = pdu?.let { (it.to?.toList().orEmpty() + it.cc?.toList().orEmpty()).map { v -> v.string } }.orEmpty()
-
+    val others = pdu?.let { (it.to?.toList().orEmpty() + it.cc?.toList().orEmpty()).map { v -> v.string } }.orEmpty()
     val mine = runCatching { c.getSystemService(TelephonyManager::class.java).line1Number }.getOrNull().orEmpty()
     val people = if (others.size <= 1) listOf(from) else
         (listOf(from) + others.filterNot { mine.isNotBlank() && PhoneNumberUtils.compare(c, it, mine) }).distinct()
@@ -366,7 +375,11 @@ class HeadlessSmsSendService : Service() {
         stopSelf(startId)
         return START_NOT_STICKY
     }
-}val Inter = FontFamily(Font(R.font.inter_regular, FontWeight.Normal), Font(R.font.inter_medium, FontWeight.Medium),
+}
+
+// ---------- Theme and activity ----------
+
+val Inter = FontFamily(Font(R.font.inter_regular, FontWeight.Normal), Font(R.font.inter_medium, FontWeight.Medium),
     Font(R.font.inter_semibold, FontWeight.SemiBold), Font(R.font.inter_bold, FontWeight.Bold))
 val Blue = Color(0xFF007AFF)
 val Red = Color(0xFFFF3B30)
@@ -416,28 +429,84 @@ open class MainActivity : ComponentActivity() {
 }
 class ComposeSmsActivity : MainActivity()
 
+// ---------- Shared glass components ----------
+
 @Composable
 fun background() = if (isSystemInDarkTheme()) Color.Black else Color.White
 
 @Composable
-fun Modifier.plumpGlass(shape: Shape = CircleShape): Modifier {
+fun Modifier.liquidGlass(shape: Shape = CircleShape): Modifier {
     val dark = isSystemInDarkTheme()
-    val base = if (dark) Color(0xFF2C2C2E).copy(0.90f) else Color.White.copy(0.92f)
-    val rim = if (dark) Brush.verticalGradient(0f to Color.White.copy(0.45f), 0.35f to Color.White.copy(0.2f), 1f to Color.White.copy(0.1f))
-        else Brush.verticalGradient(0f to Color.White, 0.35f to Color.White.copy(0.55f), 1f to Color(0xFFD0D0DA).copy(0.65f))
-    val sheen = Brush.verticalGradient(0f to Color.White.copy(if (dark) 0.09f else 0.7f), 0.45f to Color.Transparent)
-    return shadow(10.dp, shape, ambientColor = Color.Black.copy(0.35f), spotColor = Color.Black.copy(0.35f))
-        .clip(shape).background(base).background(sheen).border(1.5.dp, rim, shape)
+    val fill = (if (dark) Color(0xFF1C1C1E) else Color.White).copy(alpha = 0.78f)
+    val highlight = Brush.verticalGradient(listOf(Color.White.copy(if (dark) 0.08f else 0.6f), Color.Transparent))
+    val rim = Brush.verticalGradient(listOf(Color.White.copy(if (dark) 0.15f else 0.65f),
+        Color.White.copy(if (dark) 0.05f else 0.15f)))
+    return shadow(8.dp, shape, ambientColor = Color.Black.copy(0.08f), spotColor = Color.Black.copy(0.12f))
+        .clip(shape).background(highlight).background(fill).border(1.dp, rim, shape)
 }
 
 @Composable
-fun GlassButton(onClick: () -> Unit, size: Dp = 44.dp, content: @Composable () -> Unit) =
-    Box(Modifier.defaultMinSize(size, size).plumpGlass().clickable(onClick = onClick).padding(horizontal = 10.dp),
+fun GlassButton(onClick: () -> Unit, size: Dp = 42.dp, content: @Composable () -> Unit) =
+    Box(Modifier.defaultMinSize(size, size).liquidGlass().clickable(onClick = onClick).padding(horizontal = 10.dp),
         Alignment.Center) { content() }
+
+/** Line icons drawn on a 22x22 grid, so no extended icon library is needed. */
+@Composable
+fun Glyph(kind: String, tint: Color = LocalContentColor.current, size: Dp = 22.dp) {
+    Canvas(Modifier.size(size)) {
+        val u = this.size.width / 22f
+        val pen = Stroke(1.8f * u, cap = StrokeCap.Round)
+        fun line(a: Float, b: Float, c: Float, d: Float, w: Float = 1.8f) =
+            drawLine(tint, Offset(a * u, b * u), Offset(c * u, d * u), w * u, StrokeCap.Round)
+        fun box(x: Float, y: Float, w: Float, h: Float, r: Float) =
+            drawRoundRect(tint, Offset(x * u, y * u), Size(w * u, h * u), CornerRadius(r * u), style = pen)
+        when (kind) {
+            "back" -> { line(14f, 3f, 6f, 11f, 2.4f); line(6f, 11f, 14f, 19f, 2.4f) }
+            "compose" -> {
+                line(3f, 5f, 11f, 5f); line(3f, 5f, 3f, 20f); line(3f, 20f, 18f, 20f); line(18f, 20f, 18f, 12f)
+                line(9f, 14f, 19f, 4f, 3.2f)
+            }
+            "filter" -> { line(3f, 6f, 19f, 6f); line(6f, 11f, 16f, 11f); line(9f, 16f, 13f, 16f) }
+            "video" -> {
+                box(1f, 5f, 14f, 12f, 3f)
+                line(15f, 9f, 21f, 6f); line(21f, 6f, 21f, 16f); line(21f, 16f, 15f, 13f)
+            }
+            "wave" -> listOf(3f, 8f, 14f, 6f, 10f, 3f).forEachIndexed { i, h ->
+                line(3.5f + i * 3f, 11f - h / 2, 3.5f + i * 3f, 11f + h / 2)
+            }
+            "mic" -> {
+                box(8f, 2f, 6f, 11f, 3f)
+                drawArc(tint, 0f, 180f, false, Offset(5f * u, 5f * u), Size(12f * u, 11f * u), style = pen)
+                line(11f, 16f, 11f, 20f)
+            }
+            "camera" -> { box(2f, 6f, 18f, 13f, 3f); line(8f, 3.5f, 14f, 3.5f); drawCircle(tint, 3.5f * u, Offset(11f * u, 12.5f * u), style = pen) }
+            "photo" -> {
+                box(2f, 3f, 18f, 16f, 3f); drawCircle(tint, 1.8f * u, Offset(7.5f * u, 8f * u))
+                line(4f, 17f, 13f, 10f); line(13f, 10f, 20f, 16f)
+            }
+        }
+    }
+}
+
+@Composable
+fun rememberDictation(result: (String) -> Unit): () -> Unit {
+    val context = LocalContext.current
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        it.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let(result)
+    }
+    return {
+        try {
+            launcher.launch(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM))
+        } catch (e: ActivityNotFoundException) {
+            Toast.makeText(context, "No dictation service available", Toast.LENGTH_SHORT).show()
+        }
+    }
+}
 
 @Composable
 fun Avatar(name: String, photo: String?, size: Dp) = Box(
-    Modifier.size(size).clip(CircleShape).background(Brush.verticalGradient(listOf(Color(0xFFA9B4D0), Color(0xFF7C85A8)))),
+    Modifier.size(size).clip(CircleShape).background(Brush.verticalGradient(listOf(Color(0xFFA5ABB8), Color(0xFF858A94)))),
     Alignment.Center) {
     val initials = name.split(" ").filter { it.firstOrNull()?.isLetter() == true }.take(2).joinToString("") { it.take(1) }
     Text(initials.uppercase().ifEmpty { "#" }, color = Color.White, fontSize = (size.value * 0.38f).sp, fontWeight = FontWeight.SemiBold)
@@ -465,12 +534,14 @@ fun dayLabel(t: Long) = when (daysAgo(t)) {
     0 -> "Today"; 1 -> "Yesterday"; in 2..6 -> fmt("EEEE", t); else -> fmt("d MMM yyyy", t)
 }
 
+// ---------- Screens ----------
+
 @Composable
 fun App(tick: Int, target: Pair<List<String>, String>?, consumed: () -> Unit) {
     val context = LocalContext.current
     val store by produceState(Store(), tick) { value = withContext(Dispatchers.IO) { loadStore(context) } }
-    var chat by remember { mutableStateOf<List<String>?>(null) }
-    var draft by remember { mutableStateOf("") }
+    var chat by rememberSaveable { mutableStateOf<List<String>?>(null) }
+    var draft by rememberSaveable { mutableStateOf("") }
     var composing by remember { mutableStateOf(false) }
     LaunchedEffect(target) {
         target?.let { (numbers, body) ->
@@ -496,6 +567,7 @@ fun Conversations(store: Store, tick: Int, open: (List<String>) -> Unit, compose
     var editing by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf(setOf<Long>()) }
     var doomed by remember { mutableStateOf(setOf<Long>()) }
+    val dictate = rememberDictation { query = it }
     val threads = store.messages.groupBy { it.thread }.values.filter { list ->
         val people = store.people[list.first().thread].orEmpty()
         (!unreadOnly || list.any { !it.read }) && (query.isBlank() ||
@@ -507,7 +579,7 @@ fun Conversations(store: Store, tick: Int, open: (List<String>) -> Unit, compose
     val nav = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     Box(Modifier.fillMaxSize()) {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = status + 60.dp, bottom = nav + 92.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = status + 58.dp, bottom = nav + 92.dp)) {
             item {
                 Text("Messages", Modifier.padding(horizontal = 16.dp, vertical = 8.dp), fontSize = 34.sp,
                     fontWeight = FontWeight.Bold, letterSpacing = (-0.8).sp)
@@ -523,45 +595,33 @@ fun Conversations(store: Store, tick: Int, open: (List<String>) -> Unit, compose
                 }
             }
         }
-        Scrim(true, status + 96.dp, status + 60.dp)
+        Scrim(true, status + 96.dp, status + 56.dp)
         Scrim(false, nav + 92.dp, nav + 68.dp)
         Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp, vertical = 6.dp),
             Arrangement.SpaceBetween) {
             GlassButton({ editing = !editing; selected = emptySet() }) {
-                Text(if (editing) "Done" else "Edit", fontWeight = FontWeight.Medium)
+                Text(if (editing) "Done" else "Edit", Modifier.padding(horizontal = 4.dp), fontWeight = FontWeight.Medium)
             }
-            GlassButton({ unreadOnly = !unreadOnly }) {
-                val ink = if (unreadOnly) Blue else LocalContentColor.current
-                Canvas(Modifier.size(22.dp)) {
-                    listOf(0.3f to 0.1f, 0.5f to 0.22f, 0.7f to 0.35f).forEach { (y, x) ->
-                        drawLine(ink, Offset(size.width * x, size.height * y),
-                            Offset(size.width * (1 - x), size.height * y), 2.dp.toPx(), StrokeCap.Round)
-                    }
-                }
+            GlassButton({ unreadOnly = !unreadOnly }, 40.dp) {
+                Glyph("filter", if (unreadOnly) Blue else LocalContentColor.current)
             }
         }
         Row(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding()
             .padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            val pill = Modifier.weight(1f).height(52.dp).plumpGlass()
+            val pill = Modifier.weight(1f).height(46.dp).liquidGlass()
             if (editing) Box(pill.clickable(enabled = selected.isNotEmpty()) { doomed = selected }, Alignment.Center) {
                 Text("Delete (${selected.size})", color = if (selected.isEmpty()) Grey else Red, fontWeight = FontWeight.SemiBold)
             } else {
-                Row(pill.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(pill.padding(start = 16.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Search, null, tint = Grey)
                     Spacer(Modifier.width(8.dp))
                     Field(query, { query = it }, "Search", Modifier.weight(1f), singleLine = true)
-                }
-                Spacer(Modifier.width(10.dp))
-                GlassButton(compose, 52.dp) {
-                    val ink = LocalContentColor.current
-                    Canvas(Modifier.size(22.dp)) {
-                        val u = size.width / 22f
-                        fun line(a: Float, b: Float, c: Float, d: Float, w: Float = 1.8f) =
-                            drawLine(ink, Offset(a * u, b * u), Offset(c * u, d * u), w * u, StrokeCap.Round)
-                        line(3f, 5f, 11f, 5f); line(3f, 5f, 3f, 20f); line(3f, 20f, 18f, 20f); line(18f, 20f, 18f, 12f)
-                        line(9f, 14f, 19f, 4f, 3.2f)
+                    Box(Modifier.size(36.dp).clip(CircleShape).clickable(onClick = dictate), Alignment.Center) {
+                        Glyph("mic", Grey, 20.dp)
                     }
                 }
+                Spacer(Modifier.width(10.dp))
+                GlassButton(compose, 46.dp) { Glyph("compose") }
             }
         }
     }
@@ -599,7 +659,7 @@ fun SetupBanner(tick: Int) {
     val ready = remember(tick, result) {
         context.isDefaultSms() && permissions.all { context.checkSelfPermission(it) == 0 }
     }
-    if (!ready) Row(Modifier.padding(16.dp).fillMaxWidth().plumpGlass(RoundedCornerShape(22.dp)).padding(16.dp),
+    if (!ready) Row(Modifier.padding(16.dp).fillMaxWidth().liquidGlass(RoundedCornerShape(22.dp)).padding(16.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Text("Finish setting up Messages", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
         Button({
@@ -626,13 +686,13 @@ fun ConversationRow(m: Msg, name: String, photo: String?, unread: Boolean, editi
                 Orientation.Horizontal, enabled = !editing,
                 onDragStopped = { x.animateTo(if (x.value < -reveal / 2) -reveal else 0f) })
             .clickable(onClick = onClick), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.width(22.dp), Alignment.Center) {
-                if (unread) Box(Modifier.size(10.dp).background(Color(0xFF0A84FF), CircleShape))
+            Box(Modifier.width(16.dp), Alignment.Center) {
+                if (unread) Box(Modifier.size(8.dp).background(Blue, CircleShape))
             }
             if (editing) Checkbox(checked, { onClick() })
-            Avatar(name, photo, 52.dp)
+            Avatar(name, photo, 48.dp)
             Box(Modifier.padding(start = 12.dp).fillMaxSize()) {
-                Column(Modifier.align(Alignment.CenterStart).padding(end = 14.dp)) {
+                Column(Modifier.fillMaxSize().padding(top = 10.dp, end = 14.dp)) {
                     Row {
                         Text(name, Modifier.weight(1f), fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
                             letterSpacing = (-0.3).sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -642,7 +702,7 @@ fun ConversationRow(m: Msg, name: String, photo: String?, unread: Boolean, editi
                     Text(m.body.ifBlank { "Attachment" }, color = Grey, fontSize = 14.sp, lineHeight = 18.sp,
                         maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
-                HorizontalDivider(Modifier.align(Alignment.BottomCenter), 0.5.dp, Grey.copy(0.35f))
+                HorizontalDivider(Modifier.align(Alignment.BottomCenter), 0.5.dp, Color.Gray.copy(alpha = 0.22f))
             }
         }
     }
@@ -665,12 +725,31 @@ fun Chat(people: List<String>, store: Store, initial: String, back: () -> Unit) 
     val messages = store.messages.filter { it.thread == thread }
     val group = people.size > 1
     val title = people.joinToString { store.contacts[it]?.name ?: it }
-    var text by remember { mutableStateOf(initial) }
+    val unreadElsewhere = store.messages.count { it.thread != thread && !it.read && it.type == 1 }
+    var text by rememberSaveable { mutableStateOf(initial) }
     var photo by remember { mutableStateOf<Uri?>(null) }
+    var cameraFile by rememberSaveable { mutableStateOf("") }
+    var menu by remember { mutableStateOf(false) }
     var viewing by remember { mutableStateOf<String?>(null) }
     var sending by remember { mutableStateOf(false) }
     var composerHeight by remember { mutableIntStateOf(0) }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { photo = it }
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) {
+        if (it != null) photo = it
+    }
+    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        if (ok) photo = fileUri(context, cameraFile)
+    }
+    val contactPicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        result.data?.data?.let { uri ->
+            context.each(uri, arrayOf(Phone.DISPLAY_NAME, Phone.NUMBER)) {
+                val card = "${it.getString(0)}: ${it.getString(1)}"
+                text = if (text.isBlank()) card else "$text\n$card"
+            }
+        }
+    }
+    val dictate = rememberDictation { text = if (text.isBlank()) it else "$text $it" }
+
     val latestOut = messages.firstOrNull { it.type != 1 }
     val bottom = with(LocalDensity.current) { composerHeight.toDp() }
     val status = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -682,10 +761,29 @@ fun Chat(people: List<String>, store: Store, initial: String, back: () -> Unit) 
             context.refresh()
         }
     }
+    fun dial(video: Boolean) {
+        val intent = Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", people.first(), null))
+        if (video) intent.putExtra(TelecomManager.EXTRA_START_CALL_WITH_VIDEO_STATE, 3)
+        runCatching { context.startActivity(intent) }
+    }
+    fun send() {
+        sending = true
+        val body = text
+        val image = photo
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                if (group || image != null) sendMms(context, people, body, image)
+                else sendSms(context, people.first(), body)
+            }
+            if (ok) { text = ""; photo = null }
+            else Toast.makeText(context, "Could not send. Check default app setup.", Toast.LENGTH_SHORT).show()
+            sending = false
+        }
+    }
 
     Box(Modifier.fillMaxSize().imePadding()) {
         LazyColumn(Modifier.fillMaxSize(), reverseLayout = true,
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = status + 66.dp, bottom = bottom + 8.dp)) {
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = status + 84.dp, bottom = bottom + 8.dp)) {
             itemsIndexed(messages, key = { _, m -> "${m.mms}-${m.id}" }) { i, m ->
                 val older = messages.getOrNull(i + 1)
                 val newer = messages.getOrNull(i - 1)
@@ -695,9 +793,9 @@ fun Chat(people: List<String>, store: Store, initial: String, back: () -> Unit) 
                     newer.date - m.date > 300_000
                 Column(Modifier.fillMaxWidth().padding(bottom = if (tail) 8.dp else 2.dp),
                     horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
-                    if (header) Text("${dayLabel(m.date)} ${fmt("h:mm a", m.date)}",
+                    if (header) Text(fmt("EEE, MMM d 'at' h:mm a", m.date),
                         Modifier.align(Alignment.CenterHorizontally).padding(10.dp), color = Grey,
-                        fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        fontSize = 11.sp, fontWeight = FontWeight.Medium)
                     if (group && !mine) Row(verticalAlignment = Alignment.Bottom) {
                         if (tail) Avatar(store.name(m.sender), store.contacts[m.sender]?.photo, 30.dp)
                         else Spacer(Modifier.width(30.dp))
@@ -717,26 +815,42 @@ fun Chat(people: List<String>, store: Store, initial: String, back: () -> Unit) 
                 }
             }
         }
-        Scrim(true, status + 96.dp, status + 58.dp)
-        Scrim(false, maxOf(92.dp, bottom + 20.dp), bottom)
+        Scrim(true, status + 100.dp, status + 46.dp)
+        Scrim(false, bottom + 20.dp, bottom)
+
+        // Header
         Box(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 16.dp, end = 16.dp, top = 6.dp)) {
-            Box(Modifier.align(Alignment.CenterStart)) { GlassButton(back) { Text("‹", fontSize = 30.sp) } }
-            Row(Modifier.align(Alignment.Center).widthIn(max = 230.dp).height(44.dp).plumpGlass()
-                .padding(start = 5.dp, end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Avatar(title, store.contacts[people.singleOrNull()]?.photo, 34.dp)
-                Text(title, Modifier.padding(start = 8.dp), fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.3).sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(Modifier.align(Alignment.TopStart).height(42.dp).widthIn(min = 42.dp).liquidGlass()
+                .clickable(onClick = back).padding(horizontal = 10.dp),
+                Arrangement.Center, Alignment.CenterVertically) {
+                Glyph("back", size = 20.dp)
+                if (unreadElsewhere > 0) Text(if (unreadElsewhere > 999) "999+" else "$unreadElsewhere",
+                    Modifier.padding(start = 6.dp).background(LocalContentColor.current, CircleShape)
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                    color = background(), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
-            if (!group) Box(Modifier.align(Alignment.CenterEnd)) {
-                GlassButton({ context.startActivity(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", people.first(), null))) }) {
-                    Icon(Icons.Default.Call, "Call", tint = Blue)
+            Column(Modifier.align(Alignment.TopCenter).widthIn(max = 200.dp)
+                .clickable(enabled = !group) { dial(false) },
+                verticalArrangement = Arrangement.spacedBy((-4).dp),
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                Avatar(title, store.contacts[people.singleOrNull()]?.photo, 44.dp)
+                Row(Modifier.height(28.dp).liquidGlass().padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text(title, Modifier.weight(1f, fill = false), fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                        letterSpacing = (-0.3).sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(" ›", color = Grey, fontSize = 13.sp)
                 }
             }
+            if (!group) Box(Modifier.align(Alignment.TopEnd)) {
+                GlassButton({ dial(true) }) { Glyph("video") }
+            }
         }
+
+        // Composer
         Column(Modifier.align(Alignment.BottomCenter).onSizeChanged { composerHeight = it.height }
-            .navigationBarsPadding().padding(10.dp)) {
+            .navigationBarsPadding().padding(horizontal = 12.dp, vertical = 10.dp)) {
             photo?.let {
-                Box(Modifier.padding(start = 48.dp, bottom = 8.dp)) {
+                Box(Modifier.padding(start = 52.dp, bottom = 8.dp)) {
                     AsyncImage(it, "Attached photo", Modifier.size(110.dp).clip(RoundedCornerShape(20.dp)),
                         contentScale = ContentScale.Crop)
                     Icon(Icons.Default.Close, "Remove photo", Modifier.align(Alignment.TopEnd).padding(6.dp)
@@ -744,29 +858,57 @@ fun Chat(people: List<String>, store: Store, initial: String, back: () -> Unit) 
                 }
             }
             Row(verticalAlignment = Alignment.Bottom) {
-                Box(Modifier.size(40.dp).plumpGlass().clickable {
-                    picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                }, Alignment.Center) { Icon(Icons.Default.Add, "Add photo") }
+                Box(Modifier.size(44.dp).liquidGlass().clickable { menu = !menu }, Alignment.Center) {
+                    Icon(Icons.Default.Add, "Attachments")
+                }
                 Spacer(Modifier.width(8.dp))
-                Row(Modifier.weight(1f).heightIn(min = 40.dp).plumpGlass(RoundedCornerShape(22.dp))
-                    .padding(start = 16.dp, end = 5.dp), verticalAlignment = Alignment.Bottom) {
-                    Field(text, { text = it }, "Text Message · " + if (group || photo != null) "MMS" else "SMS",
-                        Modifier.weight(1f).align(Alignment.CenterVertically).padding(vertical = 9.dp))
-                    if (text.isNotBlank() || photo != null) Box(Modifier.padding(bottom = 5.dp).size(30.dp)
-                        .clip(CircleShape).background(if (sending) Grey else Blue).clickable(enabled = !sending) {
-                            sending = true
-                            val body = text
-                            val image = photo
-                            scope.launch {
-                                val ok = withContext(Dispatchers.IO) {
-                                    if (group || image != null) sendMms(context, people, body, image)
-                                    else sendSms(context, people.first(), body)
-                                }
-                                if (ok) { text = ""; photo = null }
-                                else Toast.makeText(context, "Could not send. Check default app setup.", Toast.LENGTH_SHORT).show()
-                                sending = false
-                            }
-                        }, Alignment.Center) { Text("↑", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold) }
+                Row(Modifier.weight(1f).heightIn(min = 44.dp).liquidGlass(RoundedCornerShape(22.dp))
+                    .padding(start = 16.dp, end = 6.dp), verticalAlignment = Alignment.Bottom) {
+                    Field(text, { text = it }, "Text Message",
+                        Modifier.weight(1f).align(Alignment.CenterVertically).padding(vertical = 11.dp))
+                    AnimatedContent(targetState = text.isNotBlank() || photo != null,
+                        modifier = Modifier.padding(bottom = 6.dp),
+                        transitionSpec = { (scaleIn() + fadeIn()) togetherWith (scaleOut() + fadeOut()) },
+                        label = "send") { ready ->
+                        Box(Modifier.size(32.dp).clip(CircleShape)
+                            .background(if (!ready) Color.Transparent else if (sending) Grey else Blue)
+                            .clickable(enabled = !sending) { if (ready) send() else dictate() }, Alignment.Center) {
+                            if (ready) Text("↑", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                            else Glyph("wave", Grey, 20.dp)
+                        }
+                    }
+                }
+            }
+        }
+
+        // + popover
+        if (menu) Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { menu = false } })
+        BackHandler(menu) { menu = false }
+        AnimatedVisibility(menu, Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = bottom),
+            enter = scaleIn(transformOrigin = TransformOrigin(0f, 1f)) + fadeIn(),
+            exit = scaleOut(transformOrigin = TransformOrigin(0f, 1f)) + fadeOut()) {
+            Column(Modifier.width(230.dp).liquidGlass(RoundedCornerShape(24.dp)).padding(vertical = 8.dp)) {
+                MenuRow("Photos", Color(0xFFAF52DE), { Glyph("photo", Color.White, 19.dp) }) {
+                    menu = false
+                    picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                }
+                MenuRow("Camera", Color(0xFF636366), { Glyph("camera", Color.White, 19.dp) }) {
+                    menu = false
+                    cameraFile = "camera_${System.nanoTime()}.jpg"
+                    runCatching { camera.launch(fileUri(context, cameraFile)) }
+                        .onFailure { Toast.makeText(context, "No camera app found", Toast.LENGTH_SHORT).show() }
+                }
+                MenuRow("Audio", Color(0xFFFF9500), { Glyph("wave", Color.White, 19.dp) }) {
+                    menu = false
+                    Toast.makeText(context, "Audio messages aren't supported yet", Toast.LENGTH_SHORT).show()
+                }
+                MenuRow("Location", Color(0xFF34C759), { Icon(Icons.Default.LocationOn, null, Modifier.size(19.dp), Color.White) }) {
+                    menu = false
+                    Toast.makeText(context, "Location sharing isn't supported yet", Toast.LENGTH_SHORT).show()
+                }
+                MenuRow("Contacts", Blue, { Icon(Icons.Default.Person, null, Modifier.size(19.dp), Color.White) }) {
+                    menu = false
+                    runCatching { contactPicker.launch(Intent(Intent.ACTION_PICK, Phone.CONTENT_URI)) }
                 }
             }
         }
@@ -778,6 +920,16 @@ fun Chat(people: List<String>, store: Store, initial: String, back: () -> Unit) 
         }
     }
 }
+
+@Composable
+fun MenuRow(label: String, color: Color, icon: @Composable () -> Unit, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(32.dp).background(color, CircleShape), Alignment.Center) { icon() }
+        Text(label, Modifier.padding(start = 14.dp), fontSize = 17.sp)
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun Bubble(m: Msg, mine: Boolean, tail: Boolean, view: (String) -> Unit) {
@@ -815,7 +967,7 @@ fun Bubble(m: Msg, mine: Boolean, tail: Boolean, view: (String) -> Unit) {
                     .combinedClickable(onClick = {}, onLongClick = { menu = true })
                     .padding(horizontal = 14.dp, vertical = 9.dp),
                 color = if (mine) Color.White else LocalContentColor.current,
-                fontSize = 16.5.sp, lineHeight = 21.sp, letterSpacing = (-0.3).sp)
+                fontSize = 16.sp, lineHeight = 21.sp, letterSpacing = (-0.3).sp)
         }
         DropdownMenu(menu, { menu = false }) {
             DropdownMenuItem({ Text("Copy") }, {
@@ -833,6 +985,7 @@ fun Bubble(m: Msg, mine: Boolean, tail: Boolean, view: (String) -> Unit) {
         }
     }
 }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NewMessage(dismiss: () -> Unit, pick: (String) -> Unit) {
@@ -844,7 +997,7 @@ fun NewMessage(dismiss: () -> Unit, pick: (String) -> Unit) {
     ModalBottomSheet(dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.9f).imePadding().padding(horizontal = 16.dp)) {
             Text("New Message", Modifier.align(Alignment.CenterHorizontally), fontWeight = FontWeight.SemiBold)
-            Row(Modifier.padding(vertical = 14.dp).fillMaxWidth().plumpGlass(RoundedCornerShape(22.dp)).padding(14.dp)) {
+            Row(Modifier.padding(vertical = 14.dp).fillMaxWidth().liquidGlass(RoundedCornerShape(22.dp)).padding(14.dp)) {
                 Text("To:  ", color = Grey)
                 Field(to, { to = it }, "Name or number", Modifier.weight(1f), singleLine = true)
             }

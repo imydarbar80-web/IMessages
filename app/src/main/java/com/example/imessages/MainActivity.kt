@@ -1,6 +1,3 @@
-@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class, androidx.compose.material3.ExperimentalMaterial3Api::class)
-@file:Suppress("DEPRECATION", "MissingPermission")
-
 package com.example.imessages
 
 import android.Manifest

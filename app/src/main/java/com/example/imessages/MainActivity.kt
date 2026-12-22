@@ -1,6 +1,8 @@
 package com.example.imessages
 
 import android.Manifest
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.material3.ExperimentalMaterial3Api
 import android.app.*
 import android.app.role.RoleManager
 import android.content.*
@@ -273,7 +275,8 @@ fun receiveMms(c: Context, ok: Boolean, file: File, location: String, notifiedFr
     if (duplicate) return
     val pdu = if (ok && file.exists()) PduParser(file.readBytes(), true).parse() as? RetrieveConf else null
     val from = pdu?.from?.string ?: notifiedFrom
-    val others = pdu?.let { (it.to.orEmpty() + it.cc.orEmpty()).map { v -> v.string } }.orEmpty()
+        val others = pdu?.let { (it.to?.toList().orEmpty() + it.cc?.toList().orEmpty()).map { v -> v.string } }.orEmpty()
+
     val mine = runCatching { c.getSystemService(TelephonyManager::class.java).line1Number }.getOrNull().orEmpty()
     val people = if (others.size <= 1) listOf(from) else
         (listOf(from) + others.filterNot { mine.isNotBlank() && PhoneNumberUtils.compare(c, it, mine) }).distinct()
@@ -775,7 +778,7 @@ fun Chat(people: List<String>, store: Store, initial: String, back: () -> Unit) 
         }
     }
 }
-
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun Bubble(m: Msg, mine: Boolean, tail: Boolean, view: (String) -> Unit) {
     val context = LocalContext.current
@@ -802,8 +805,8 @@ fun Bubble(m: Msg, mine: Boolean, tail: Boolean, view: (String) -> Unit) {
                             val h = size.height
                             drawPath(Path().apply {
                                 moveTo(edge, h - 13 * d)
-                                quadraticTo(edge, h - 3 * d, edge + 6 * s, h)
-                                quadraticTo(edge - 4 * s, h + d, edge - 12 * s, h - 4 * d)
+                                quadraticBezierTo(edge, h - 3 * d, edge + 6 * s, h)
+                                quadraticBezierTo(edge - 4 * s, h + d, edge - 12 * s, h - 4 * d)
                                 close()
                             }, tailColor)
                         }
@@ -830,6 +833,9 @@ fun Bubble(m: Msg, mine: Boolean, tail: Boolean, view: (String) -> Unit) {
         }
     }
 }
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun NewMessage(dismiss: () -> Unit, pick: (String) -> Unit) {
 
 @Composable
 fun NewMessage(dismiss: () -> Unit, pick: (String) -> Unit) {
